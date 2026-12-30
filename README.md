@@ -80,6 +80,4 @@ npm test
 npm run build
 ```
 
-See [CI workflow template](.github/ci.yml.example), [MCP tool reference](MCP.md), [pilot operations](PILOT.md) and [release checklist](PRODUCTION_READINESS.md). A public deployment, Google verification and real-world accuracy measurements remain open.
-
-To enable GitHub Actions, move the template to  .github/workflows/ci.yml in a commit with workflow permissions.
+See [CI workflow](.github/workflows/ci.yml), [MCP tool reference](MCP.md), [pilot operations](PILOT.md) and [release checklist](PRODUCTION_READINESS.md). A public deployment, Google verification and real-world accuracy measurements remain open.

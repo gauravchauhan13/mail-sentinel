@@ -2,6 +2,8 @@
 
 A human-in-the-loop email assistant built with FastAPI, Next.js and the Model Context Protocol (MCP). It turns incoming mail into tasks, suggested replies and meeting proposals. The person reading the inbox decides what happens next.
 
+![An email becomes a suggested draft and waits for human review](docs/mail-sentinel.svg)
+
 **Example** A colleague asks for a meeting next week. Mail Sentinel identifies the request, checks calendar availability and helps draft a reply. You can edit the draft, copy it or place it in Approvals. In read-only Google mode, even an approved proposal cannot send mail or create a calendar event.
 
 ## Try it with synthetic mail

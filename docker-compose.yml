@@ -1,0 +1,143 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-mail_assistant}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mail_assistant}
+      POSTGRES_DB: ${POSTGRES_DB:-mail_assistant}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mail_assistant} -d ${POSTGRES_DB:-mail_assistant}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  backend-api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: ["sh", "-c", "python -m app.core.preflight && alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-access-log"]
+    environment:
+      MOCK_MODE: ${MOCK_MODE:-true}
+      ENVIRONMENT: ${ENVIRONMENT:-dev}
+      ENABLE_MAIL_WRITES: ${ENABLE_MAIL_WRITES:-false}
+      ENABLE_CALENDAR_WRITES: ${ENABLE_CALENDAR_WRITES:-false}
+      PAUSE_MAIL_WRITES: ${PAUSE_MAIL_WRITES:-false}
+      PAUSE_CALENDAR_WRITES: ${PAUSE_CALENDAR_WRITES:-false}
+      DATABASE_URL: ${COMPOSE_DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-mail_assistant}:${POSTGRES_PASSWORD:-mail_assistant}@postgres:5432/${POSTGRES_DB:-mail_assistant}}
+      REDIS_URL: ${COMPOSE_REDIS_URL:-redis://redis:6379/0}
+      USE_FAKE_REDIS: "false"
+      TOKEN_ENCRYPTION_KEYS: ${TOKEN_ENCRYPTION_KEYS:-}
+      TOKEN_ACTIVE_KEY_VERSION: ${TOKEN_ACTIVE_KEY_VERSION:-v1}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin-dev-password}
+      GOOGLE_SIGN_IN: ${GOOGLE_SIGN_IN:-false}
+      GOOGLE_READ_ONLY: ${GOOGLE_READ_ONLY:-false}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:8000/api/v1/auth/google/callback}
+      ALLOWED_REDIRECT_ORIGINS: ${ALLOWED_REDIRECT_ORIGINS:-["http://localhost:3000","http://localhost:8000"]}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      DEFAULT_TIMEZONE: ${DEFAULT_TIMEZONE:-UTC}
+      WORKING_HOURS_START: ${WORKING_HOURS_START:-9}
+      WORKING_HOURS_END: ${WORKING_HOURS_END:-17}
+      MEETING_BUFFER_MINUTES: ${MEETING_BUFFER_MINUTES:-15}
+      EVAL_MAX_ATTEMPTS: ${EVAL_MAX_ATTEMPTS:-3}
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    restart: unless-stopped
+
+  backend-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: ["python", "-m", "app.worker.runner"]
+    environment:
+      MOCK_MODE: ${MOCK_MODE:-true}
+      ENVIRONMENT: ${ENVIRONMENT:-dev}
+      ENABLE_MAIL_WRITES: ${ENABLE_MAIL_WRITES:-false}
+      ENABLE_CALENDAR_WRITES: ${ENABLE_CALENDAR_WRITES:-false}
+      PAUSE_MAIL_WRITES: ${PAUSE_MAIL_WRITES:-false}
+      PAUSE_CALENDAR_WRITES: ${PAUSE_CALENDAR_WRITES:-false}
+      DATABASE_URL: ${COMPOSE_DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-mail_assistant}:${POSTGRES_PASSWORD:-mail_assistant}@postgres:5432/${POSTGRES_DB:-mail_assistant}}
+      REDIS_URL: ${COMPOSE_REDIS_URL:-redis://redis:6379/0}
+      USE_FAKE_REDIS: "false"
+      TOKEN_ENCRYPTION_KEYS: ${TOKEN_ENCRYPTION_KEYS:-}
+      TOKEN_ACTIVE_KEY_VERSION: ${TOKEN_ACTIVE_KEY_VERSION:-v1}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin-dev-password}
+      GOOGLE_SIGN_IN: ${GOOGLE_SIGN_IN:-false}
+      GOOGLE_READ_ONLY: ${GOOGLE_READ_ONLY:-false}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:8000/api/v1/auth/google/callback}
+      ALLOWED_REDIRECT_ORIGINS: ${ALLOWED_REDIRECT_ORIGINS:-["http://localhost:3000","http://localhost:8000"]}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      DEFAULT_TIMEZONE: ${DEFAULT_TIMEZONE:-UTC}
+      WORKING_HOURS_START: ${WORKING_HOURS_START:-9}
+      WORKING_HOURS_END: ${WORKING_HOURS_END:-17}
+      MEETING_BUFFER_MINUTES: ${MEETING_BUFFER_MINUTES:-15}
+      EVAL_MAX_ATTEMPTS: ${EVAL_MAX_ATTEMPTS:-3}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      backend-api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+    environment:
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      backend-api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pg_data:
+  redis_data:

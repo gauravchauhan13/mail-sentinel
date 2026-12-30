@@ -1,0 +1,181 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  backend-quality:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: backend/pyproject.toml
+      - name: Install backend dependencies
+        run: pip install -e ".[dev]"
+      - name: Ruff lint
+        run: ruff check
+      - name: Ruff format check
+        run: ruff format --check
+      - name: Mypy type check
+        run: mypy app evals tests
+
+  backend-sqlite-and-evals:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      MOCK_MODE: "true"
+      ENVIRONMENT: "test"
+      USE_FAKE_REDIS: "true"
+      DATABASE_URL: "sqlite:///./ci_test.db"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: backend/pyproject.toml
+      - name: Install backend dependencies
+        run: pip install -e ".[dev]"
+      - name: Verify Alembic migrations (SQLite)
+        run: alembic upgrade head && alembic downgrade base && alembic upgrade head
+      - name: Run pytest with coverage
+        run: pytest -v --cov=app
+      - name: Run offline evaluations
+        run: python -m evals.run_evals --dataset evals/golden_dataset.jsonl --mode mock --fail-on-threshold
+
+  backend-postgres-redis:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: mail_assistant
+          POSTGRES_PASSWORD: mail_assistant
+          POSTGRES_DB: mail_assistant_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      MOCK_MODE: "true"
+      ENVIRONMENT: "test"
+      DATABASE_URL: "postgresql+psycopg://mail_assistant:mail_assistant@localhost:5432/mail_assistant_test"
+      ALLOW_DISPOSABLE_TEST_SERVICES: "yes"
+      TEST_DATABASE_URL: "postgresql+psycopg://mail_assistant:mail_assistant@localhost:5432/mail_assistant_test"
+      REDIS_URL: "redis://localhost:6379/0"
+      USE_FAKE_REDIS: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: backend/pyproject.toml
+      - name: Install backend dependencies
+        run: pip install -e ".[dev]"
+      - name: Verify Alembic migrations (PostgreSQL)
+        run: alembic upgrade head && alembic downgrade base && alembic upgrade head
+      - name: Run pytest against PostgreSQL and Redis
+        run: pytest -v
+
+  frontend-ci:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      NEXT_PUBLIC_API_URL: "http://localhost:8000"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Run unit tests
+        run: npm test
+      - name: Production build
+        run: npm run build
+
+  docker-compose-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Docker Compose configuration
+        run: docker compose config -q
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Start isolated mock stack
+        run: docker compose up --build --wait --wait-timeout 180
+      - name: Exercise browser, API and Redis worker before and after restart
+        env:
+          CHECK_WORKER: "1"
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser" playwright@1.56.1
+          export NODE_PATH="$RUNNER_TEMP/browser/node_modules"
+          "$NODE_PATH/.bin/playwright" install --with-deps chromium
+          curl -fsS --retry 10 --retry-connrefused http://localhost:3000 >/dev/null
+          node scripts/smoke.cjs
+          docker compose restart backend-worker backend-api
+          docker compose up --wait --wait-timeout 120
+          node scripts/smoke.cjs
+      - name: Restore a synthetic PostgreSQL backup into a separate database
+        run: |
+          set -euo pipefail
+          docker compose stop backend-worker
+          export BACKUP_DIR="$RUNNER_TEMP/mock-backups"
+          mkdir -m 700 "$BACKUP_DIR"
+          sh scripts/backup-postgres.sh
+          docker compose stop backend-api
+          pg() { docker compose exec -T postgres "$@"; }
+          pg createdb -U mail_assistant restore_check
+          pg pg_restore --exit-on-error -U mail_assistant -d restore_check < "$BACKUP_DIR"/*.dump
+          query='SELECT (SELECT count(*) FROM emails), (SELECT count(*) FROM jobs), (SELECT count(*) FROM audit_logs), (SELECT count(*) FROM approval_items)'
+          original=$(pg psql -U mail_assistant -d mail_assistant -Atc "$query")
+          restored=$(pg psql -U mail_assistant -d restore_check -Atc "$query")
+          test -n "$original" && test "$original" = "$restored"
+          docker compose run --rm --no-deps -T -e DATABASE_URL=postgresql+psycopg://mail_assistant:mail_assistant@postgres:5432/restore_check backend-api python - <<'PY'
+          from app.core.config import get_settings
+          from app.core.crypto import TokenCipher, build_token_aad
+          from app.db.models import OAuthAccount
+          from app.db.session import get_session_factory
+          from sqlalchemy import select
+          with get_session_factory()() as db:
+              account = db.scalars(select(OAuthAccount)).one()
+              cipher = TokenCipher.from_settings(get_settings())
+              aad = build_token_aad(account.id, account.provider, "access_token")
+              assert cipher.decrypt(account.access_token_enc, aad=aad).startswith("mock-access-token-")
+          PY
+      - name: Stop disposable CI stack
+        if: always()
+        run: docker compose down

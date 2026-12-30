@@ -8,10 +8,14 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
+from app.core.redis_client import get_redis_client
 from app.db.models import Email, OAuthAccount
+from app.db.session import get_session_factory
 from app.providers.google_oauth import READ_ONLY_SCOPES, GoogleOAuthClient
 from app.providers.llm_client import MockLLMProvider
 from app.providers.protocols import OAuthTokens
+from app.worker.jobs import WorkerRunner
+from app.worker.queue import RedisJobQueue
 
 
 def test_two_workspaces(
@@ -101,6 +105,14 @@ def test_two_workspaces(
     batch = base + "/accounts/" + alice + "/analyze-all"
     assert client.post(batch, headers=headers).status_code == 422
     assert client.post(batch + "?allow_external=true", headers=headers).is_success
+    if not settings.use_fake_redis:
+        # The external Redis fixture has no daemon. Consume the queued job here.
+        worker = WorkerRunner(
+            get_session_factory(settings.database_url),
+            RedisJobQueue(get_redis_client(settings)),
+            settings,
+        )
+        assert worker.run_once(timeout_seconds=1)
     assert used == [secret, secret]
     jobs = client.get(base + "/jobs").json()
     assert len(jobs) == 1 and jobs[0]["status"] == "succeeded"

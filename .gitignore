@@ -73,3 +73,4 @@ credentials*.json
 *.db-*
 *.tsbuildinfo
 *.egg-info/
+!frontend/src/lib/
